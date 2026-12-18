@@ -17,6 +17,8 @@ One CLI binary, one namespaced operator with an embedded relay, and one shared w
 
 **Alpha.** Designed for trusted development teams and small HTTP payloads. The relay can read request contents. Use an isolated domain, review the [trust model](SECURITY.md), and keep sensitive services off the exposed port.
 
+[Install a signed release](docs/releases.md) or build from source with the walkthrough below.
+
 ## Try a private tunnel
 
 You need a Kubernetes cluster, kubectl and Helm. To build the sample and CLI from this checkout, install Go 1.26 or later and Make. The local walkthrough needs neither DNS nor an ingress controller.
