@@ -1,0 +1,22 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  annotations: {{ toJson .Values.ingress.annotations }}
+spec:
+  ingressClassName: {{ required "set ingress.className" .Values.ingress.className | quote }}
+  tls:
+    - hosts: [{{ printf "*.%s" .Values.domain | quote }}]
+      secretName: {{ required "set ingress.tlsSecret" .Values.ingress.tlsSecret | quote }}
+  rules:
+    - host: {{ printf "*.%s" .Values.domain | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}
+                port: {name: http}
+{{- end }}

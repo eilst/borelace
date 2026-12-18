@@ -1,0 +1,7 @@
+domain: tunnels.example.com
+maxTTL: 2h
+allowPublic: false
+ingress:
+  enabled: true
+  className: nginx
+  tlsSecret: wildcard-tls

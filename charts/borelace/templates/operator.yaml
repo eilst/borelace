@@ -1,0 +1,69 @@
+{{- $domain := required "Set domain to a dedicated DNS suffix" .Values.domain -}}
+{{- if not (kindIs "bool" .Values.allowPublic) }}{{ fail "allowPublic must be a boolean" }}{{ end -}}
+{{- $image := printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- if .Values.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) }}{{ fail "invalid image digest" }}{{ end -}}
+{{- $image = printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: &selector
+      app.kubernetes.io/name: borelace
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels: *selector
+      annotations: {{ toJson .Values.podAnnotations }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      imagePullSecrets: {{ toJson .Values.imagePullSecrets }}
+      nodeSelector: {{ toJson .Values.nodeSelector }}
+      tolerations: {{ toJson .Values.tolerations }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: relay
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - {{ printf "--domain=%s" $domain | quote }}
+            - {{ printf "--max-ttl=%s" .Values.maxTTL | quote }}
+            - {{ printf "--allow-public=%t" .Values.allowPublic | quote }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          resources: {{ toJson .Values.resources }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: borelace
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - {port: 80, targetPort: http, name: http}

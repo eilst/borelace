@@ -1,0 +1,10 @@
+apiVersion: v2
+name: borelace
+description: Namespaced operator and relay for short-lived HTTP tunnels
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.31.0-0"
+home: https://github.com/eilst/borelace
+sources:
+  - https://github.com/eilst/borelace

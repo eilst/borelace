@@ -1,0 +1,21 @@
+# Architecture
+
+## Lease lifecycle
+
+1. The CLI creates a namespaced Tunnel using kubeconfig. Its immutable spec records the exact path, lifetime, access policy and credential digests.
+2. The controller validates the spec against operator policy. It derives a hostname from the name, a digest of the Kubernetes UID and the configured suffix. Reusing a name produces a different URL.
+3. The controller registers a route and publishes Ready with the URL and expiry. Ready means the relay knows the route. A caller gets 503 until a client connects. Rejected leases carry a reason.
+4. The CLI opens an outbound WebSocket to the route's reserved connection path. The relay authenticates the attachment credential and allows one live session. The CLI checks the lease UID and phase before reconnecting.
+5. On exit the CLI requests deletion with a UID precondition. The controller removes revoked routes and schedules expiry relative to creation time. The relay independently checks the deadline on requests and closes expired sessions.
+
+The Kubernetes API stores leases. A single operator process holds live connections in memory. Restarting it rebuilds the route table from Kubernetes. The CLI reconnects and callers handle any failed deliveries. The relay keeps no delivery queue or request history.
+
+## Request flow
+
+The relay matches the Host, method and escaped path, enforces access and capacity limits, and buffers the request. It sends one HTTP exchange per yamux stream over the WebSocket. This allows concurrent calls without replaying a failed POST. The local client validates the method and path again, rewrites Host and the destination to the selected loopback port, and forwards the query and body.
+
+Both ends strip proxy headers, cookies and the tunnel access header. The relay buffers and limits the response before sending it to the caller. Applications that sign absolute URLs should configure the external URL explicitly in their verification logic.
+
+## Extension points
+
+Use Helm values for installation policy and routing. Manage certificates, DNS, user bindings and ingress-specific annotations outside the controller. Keep provider authentication and request processing in the application. See the [operations guide](operations.md) for deployment and removal.

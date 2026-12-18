@@ -1,0 +1,24 @@
+domain: ""
+allowPublic: false
+maxTTL: 4h
+image:
+  repository: ghcr.io/eilst/borelace
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+ingress:
+  enabled: false
+  className: ""
+  tlsSecret: ""
+  annotations: {}
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+nodeSelector: {}
+tolerations: []
+podAnnotations: {}

@@ -1,0 +1,62 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tunnels.borelace.io
+spec:
+  group: borelace.io
+  scope: Namespaced
+  names:
+    plural: tunnels
+    singular: tunnel
+    kind: Tunnel
+    listKind: TunnelList
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Endpoint, type: string, jsonPath: .status.url}
+        - {name: Expires, type: string, jsonPath: .status.expiresAt}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [ttlSeconds, path, clientHash, public]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Create a new tunnel to change the lease.
+                - rule: 'self.public != has(self.accessHash)'
+                  message: Supply an access hash only for an authenticated tunnel.
+              properties:
+                ttlSeconds:
+                  type: integer
+                  format: int32
+                  minimum: 30
+                  maximum: 86400
+                path:
+                  type: string
+                  maxLength: 256
+                  pattern: '^/[a-zA-Z0-9._~/-]*$'
+                clientHash:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  maxLength: 64
+                accessHash:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  maxLength: 64
+                public:
+                  type: boolean
+            status:
+              type: object
+              properties:
+                phase: {type: string, enum: [Ready, Rejected]}
+                reason: {type: string}
+                url: {type: string}
+                expiresAt: {type: string, format: date-time}

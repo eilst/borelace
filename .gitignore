@@ -1,0 +1,8 @@
+/dist/
+/bin/
+*.test
+*.out
+*.token
+*.pem
+.env*
+.DS_Store
