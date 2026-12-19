@@ -38,6 +38,10 @@ spec:
             - {{ printf "--domain=%s" $domain | quote }}
             - {{ printf "--max-ttl=%s" .Values.maxTTL | quote }}
             - {{ printf "--allow-public=%t" .Values.allowPublic | quote }}
+            {{- if .Values.join.tokenSecret }}
+            - "--join-tokens=/etc/borelace/join"
+            - {{ printf "--join-max-leases=%d" (int .Values.join.maxLeases) | quote }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
@@ -55,6 +59,14 @@ spec:
           livenessProbe:
             httpGet: {path: /healthz, port: health}
           resources: {{ toJson .Values.resources }}
+          {{- if .Values.join.tokenSecret }}
+          volumeMounts:
+            - {name: join, mountPath: /etc/borelace/join, readOnly: true}
+      volumes:
+        - name: join
+          secret:
+            secretName: {{ .Values.join.tokenSecret | quote }}
+          {{- end }}
 ---
 apiVersion: v1
 kind: Service

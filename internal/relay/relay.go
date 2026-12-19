@@ -25,16 +25,19 @@ type Lease struct {
 
 type route struct {
 	Lease
+	name    string
 	session *yamux.Session
 	limiter *rate.Limiter
 	slots   chan struct{}
 }
 
 type Relay struct {
-	mu     sync.Mutex
-	names  map[string]string
-	routes map[string]*route
-	slots  chan struct{}
+	// Release deletes a lease at the request of the client that holds its attachment credential.
+	Release func(name string)
+	mu      sync.Mutex
+	names   map[string]string
+	routes  map[string]*route
+	slots   chan struct{}
 }
 
 func New() *Relay {
@@ -48,7 +51,7 @@ func (h *Relay) Put(name string, l Lease) {
 		return
 	}
 	h.remove(name)
-	h.routes[l.Host] = &route{Lease: l, limiter: rate.NewLimiter(10, 20), slots: make(chan struct{}, 8)}
+	h.routes[l.Host] = &route{Lease: l, name: name, limiter: rate.NewLimiter(10, 20), slots: make(chan struct{}, 8)}
 	h.names[name] = l.Host
 }
 
@@ -130,8 +133,17 @@ func (h *Relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Relay) connect(w http.ResponseWriter, r *http.Request, target *route) {
-	if r.Method != "GET" || r.Header.Get("Origin") != "" || !tunnel.Matches(r.Header.Get(tunnel.AccessHeader), target.ClientHash) {
+	if r.Method != "GET" && r.Method != "DELETE" || r.Header.Get("Origin") != "" || !tunnel.Matches(r.Header.Get(tunnel.AccessHeader), target.ClientHash) {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method == "DELETE" {
+		if h.Release == nil {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		h.Release(target.name)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)

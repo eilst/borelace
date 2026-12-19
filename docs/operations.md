@@ -40,6 +40,39 @@ kubectl -n borelace create rolebinding borelace-developers \
 
 The CLI honors kubeconfig, `--context` and `--namespace`. The client Role grants create, get and delete for **all** Tunnel objects in its namespace. It grants no access to Secrets, pods, port-forwarding or status writes. Administrators should set a namespace quota for `count/tunnels.borelace.io`. Port-forward mode needs separate kubectl permissions.
 
+## Join tokens
+
+A join token lets a client create leases through the relay without any Kubernetes access. Use one for each CI system, sandbox platform or team so you can revoke them separately. Generate a token, give it to the client, and store only its SHA-256 digest in the cluster. On macOS replace `sha256sum` with `shasum -a 256`.
+
+```sh
+token=$(openssl rand -hex 32)
+kubectl -n borelace create secret generic borelace-join \
+  --from-literal=ci="$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)"
+helm upgrade borelace charts/borelace -n borelace --reuse-values \
+  --set join.tokenSecret=borelace-join
+```
+
+Each Secret key is a token name of lowercase letters, digits and hyphens. The operator labels every lease with `borelace.io/join-token` set to that name. Add or remove keys to issue or revoke tokens. The operator reads the mounted Secret on each request, so changes apply once the kubelet refreshes the volume, usually within a minute. Revoking a token stops new leases. Delete existing ones with `kubectl -n borelace delete tunnels.borelace.io -l borelace.io/join-token=ci`.
+
+Enabling the Secret adds `create` on Tunnel objects to the operator's Role and serves the join endpoint on `join.` followed by your domain. `join.maxLeases` caps concurrent leases per token. A client releases its own lease with the attachment credential it generated, so one token holder cannot remove another's lease.
+
+The client reads `BORELACE_RELAY` or `--relay` for the domain and `BORELACE_JOIN_TOKEN` or `--join-token-file` for the token. With a join token it never reads kubeconfig. `--relay-port` still works for local testing through a port-forward.
+
+### Provider webhooks in CI
+
+Give each job its own URL, register it with the provider's test mode, run the test and remove the registration. A provider that cannot send the caller token header needs `allowPublic` on the operator and `--public` on the client. The handler must then verify the provider's signature. This sketch uses Stripe test mode and a handler on port 8080.
+
+```sh
+borelace http --public --path /webhooks/stripe --ttl 10m 8080 > url.txt &
+until [ -s url.txt ]; do sleep 1; done
+endpoint=$(curl -fsS https://api.stripe.com/v1/webhook_endpoints -u "$STRIPE_TEST_KEY:" \
+  -d "url=$(head -1 url.txt)" -d 'enabled_events[]=payment_intent.succeeded')
+trap 'curl -fsS -X DELETE -u "$STRIPE_TEST_KEY:" \
+  "https://api.stripe.com/v1/webhook_endpoints/$(printf "%s" "$endpoint" | jq -r .id)"; kill %1' EXIT
+export STRIPE_WEBHOOK_SECRET=$(printf '%s' "$endpoint" | jq -r .secret)
+# Start the handler with that secret, create a test payment, then assert on what the handler recorded.
+```
+
 ## Containers and CI
 
 The image contains the client at `/borelace`. It has no shell and no `/tmp`, and it runs as user 65532. Pass `--token-file` on a writable mount, or use `--public` where the operator allows it. `borelace mcp` writes its token files to the temporary directory, so mount one at `/tmp` to run it in this image.
@@ -75,7 +108,7 @@ spec:
         medium: Memory
 ```
 
-Outside the cluster, mount a kubeconfig that carries a ServiceAccount token. Kubeconfig files that call a cloud CLI for credentials cannot work in this image. Issue a short-lived token with `kubectl -n borelace create token tunnel-client --duration 1h`. The [README](../README.md#run-in-a-container) shows the Docker invocation. Read the URL from the container's standard output and the caller token from the mounted file.
+Outside the cluster, prefer a [join token](#join-tokens) passed as `BORELACE_JOIN_TOKEN`. Otherwise mount a kubeconfig that carries a ServiceAccount token. Kubeconfig files that call a cloud CLI for credentials cannot work in this image. Issue a short-lived token with `kubectl -n borelace create token tunnel-client --duration 1h`. The [README](../README.md#run-in-a-container) shows the Docker invocation. Read the URL from the container's standard output and the caller token from the mounted file.
 
 ## Compatibility and upgrades
 
@@ -101,6 +134,7 @@ A rollout interrupts active connections. Requests in flight may fail. Clients re
 | Symptom | Check |
 | --- | --- |
 | Rejected | Read `status.reason`. Check the public access policy, TTL and path. |
+| Relay refused the lease | `InvalidJoinToken` means the digest is missing or stale. `LeaseQuota` means the token holds `join.maxLeases` leases. Other reasons match `status.reason`. |
 | 401 | Use the caller token for this session. The relay strips that header. |
 | 404 | Verify Host, expiry, method and exact unencoded path. |
 | 413 or 429 | Check body size, rate and concurrent requests. |

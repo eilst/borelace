@@ -16,6 +16,12 @@ The relay matches the Host, method and escaped path, enforces access and capacit
 
 Both ends strip proxy headers, cookies and the tunnel access header. The relay buffers and limits the response before sending it to the caller. Applications that sign absolute URLs should configure the external URL explicitly in their verification logic.
 
+## Join tokens
+
+With `join.tokenSecret` set, the operator serves a join endpoint on a reserved hostname that no lease can be assigned. A client presents a bearer token. The operator compares its SHA-256 digest with the mounted Secret, checks the request against the same policy as the controller, counts the token's labelled leases and creates the Tunnel itself. It registers the route before replying, so the returned URL accepts a client connection at once. The controller then treats the lease like any other.
+
+The client keeps both credentials it generated. It attaches with one, and sends a DELETE with the same credential to the lease's connection path to release it. A client that joined this way cannot read lease status, so it stops reconnecting after the relay refuses its credential three times in a row.
+
 ## Agent server
 
 `borelace mcp` runs the same lease lifecycle for each `open_tunnel` call and keeps the client sessions inside one process. Its command line fixes the allowed destinations, the maximum lifetime and whether public access may be requested. Tool arguments are checked against that list before any Kubernetes call. A tool call returns once the relay has accepted the client connection, so the URL it reports is ready for callers.

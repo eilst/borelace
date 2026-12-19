@@ -48,6 +48,17 @@ func (c *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		c.Routes.Remove(req.Name)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	return c.apply(ctx, &t)
+}
+
+// Release deletes a lease by name and drops its route without waiting for the watch.
+func (c *Controller) Release(ctx context.Context, namespace, name string) error {
+	c.Routes.Remove(name)
+	t := api.Tunnel{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	return client.IgnoreNotFound(c.Client.Delete(ctx, &t))
+}
+
+func (c *Controller) apply(ctx context.Context, t *api.Tunnel) (ctrl.Result, error) {
 	ttl := min(c.MaxTTL, time.Duration(t.Spec.TTLSeconds)*time.Second)
 	expiry := metav1.NewTime(t.CreationTimestamp.Add(ttl))
 	left := time.Until(expiry.Time)
@@ -56,12 +67,12 @@ func (c *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if !t.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, nil
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(c.Client.Delete(ctx, &t, client.Preconditions{UID: &t.UID}))
+		return ctrl.Result{}, client.IgnoreNotFound(c.Client.Delete(ctx, t, client.Preconditions{UID: &t.UID}))
 	}
 	// A recreated name must not inherit the previous URL or session.
 	host := t.Name + "-" + tunnel.Hash(string(t.UID))[:16] + "." + c.Domain
 	status := api.TunnelStatus{ExpiresAt: &expiry, Phase: "Ready", URL: "https://" + host + t.Spec.Path}
-	if reason := c.reject(&t); reason != "" {
+	if reason := c.reject(t); reason != "" {
 		c.Routes.Remove(t.Name)
 		status.Phase = "Rejected"
 		status.Reason = reason
@@ -72,7 +83,7 @@ func (c *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	old := t.Status
 	if old.URL != status.URL || old.Phase != status.Phase || old.Reason != status.Reason || !expiry.Equal(old.ExpiresAt) {
 		t.Status = status
-		if err := c.Client.Status().Update(ctx, &t); err != nil {
+		if err := c.Client.Status().Update(ctx, t); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

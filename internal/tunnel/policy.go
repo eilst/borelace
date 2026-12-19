@@ -18,7 +18,10 @@ import (
 )
 
 const (
-	ConnectPath  = "/.well-known/borelace/connect"
+	ConnectPath = "/.well-known/borelace/connect"
+	// JoinPath is served on the JoinLabel host for clients without Kubernetes credentials.
+	JoinPath     = "/.well-known/borelace/leases"
+	JoinLabel    = "join"
 	AccessHeader = "X-Borelace-Token"
 	Timeout      = 30 * time.Second
 	MaxBody      = 2 << 20
@@ -31,6 +34,24 @@ var (
 	validHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	label     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
+
+// LeaseRequest asks the relay to create a Tunnel on behalf of a join token holder.
+type LeaseRequest struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	TTLSeconds int32  `json:"ttlSeconds"`
+	Public     bool   `json:"public"`
+	ClientHash string `json:"clientHash"`
+	AccessHash string `json:"accessHash,omitempty"`
+}
+
+type LeaseReply struct {
+	Name      string    `json:"name"`
+	UID       string    `json:"uid"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Reason    string    `json:"reason,omitempty"`
+}
 
 func ValidDomain(s string) bool {
 	if len(s) > 189 || !strings.Contains(s, ".") {

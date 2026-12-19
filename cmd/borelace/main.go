@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -16,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -60,6 +65,36 @@ type options struct {
 	ttl                                               time.Duration
 	public                                            bool
 	relayPort                                         int
+	// A join token and the relay's DNS suffix replace Kubernetes credentials.
+	relay, joinToken, joinTokenFile string
+}
+
+// connection registers the flags that say how to reach the cluster or the relay.
+func (o *options) connection(fs *flag.FlagSet) {
+	fs.StringVar(&o.namespace, "namespace", "borelace", "operator namespace")
+	fs.StringVar(&o.context, "context", "", "kubeconfig context")
+	fs.IntVar(&o.relayPort, "relay-port", 0, "use a trusted local kubectl port-forward instead of public DNS")
+	fs.StringVar(&o.relay, "relay", os.Getenv("BORELACE_RELAY"), "relay DNS suffix for joining with a token instead of kubeconfig")
+	fs.StringVar(&o.joinTokenFile, "join-token-file", "", "file holding the join token. BORELACE_JOIN_TOKEN is read otherwise")
+}
+
+// join loads the join token, if any, and checks it against the relay setting.
+func (o *options) join() error {
+	o.joinToken = os.Getenv("BORELACE_JOIN_TOKEN")
+	if o.joinTokenFile != "" {
+		data, err := os.ReadFile(o.joinTokenFile)
+		if err != nil {
+			return err
+		}
+		o.joinToken = strings.TrimSpace(string(data))
+	}
+	if o.relay == "" && o.joinToken == "" {
+		return nil
+	}
+	if !tunnel.ValidDomain(o.relay) || len(o.joinToken) < 32 {
+		return errors.New("joining needs --relay with the relay DNS suffix and a join token of at least 32 characters")
+	}
+	return nil
 }
 
 func (o *options) validate() error {
@@ -83,19 +118,20 @@ func (o *options) validate() error {
 func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("borelace http", flag.ContinueOnError)
 	var o options
-	fs.StringVar(&o.namespace, "namespace", "borelace", "operator namespace")
+	o.connection(fs)
 	fs.StringVar(&o.name, "name", "http", "short DNS label prefix")
 	fs.StringVar(&o.path, "path", "/", "exact HTTP path to expose")
 	fs.DurationVar(&o.ttl, "ttl", time.Hour, "lifetime (30s to 24h)")
 	fs.BoolVar(&o.public, "public", false, "accept callers without a token if the operator allows it")
 	fs.StringVar(&o.tokenFile, "token-file", "", "create caller token here instead of a temporary file")
-	fs.IntVar(&o.relayPort, "relay-port", 0, "use a trusted local kubectl port-forward instead of public DNS")
-	fs.StringVar(&o.context, "context", "", "kubeconfig context")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return errors.New("supply flags followed by one PORT or HOST:PORT")
+	}
+	if err := o.join(); err != nil {
+		return err
 	}
 	o.target = fs.Arg(0)
 	l, err := open(ctx, o, func(file string) { fmt.Fprintln(os.Stderr, "Caller token file:", file) })
@@ -108,10 +144,12 @@ func run(ctx context.Context, args []string) error {
 
 // A lease is one Tunnel object and the credentials this process holds for it.
 type lease struct {
-	opts      options
+	opts options
+	// kube is nil when the lease was created with a join token.
 	kube      *rest.RESTClient
 	created   api.Tunnel
 	url       *url.URL
+	expiry    time.Time
 	secret    string
 	tokenFile string
 }
@@ -121,11 +159,8 @@ func open(ctx context.Context, o options, tokenWritten func(string)) (*lease, er
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
-	k, err := kubeClient(o.context)
-	if err != nil {
-		return nil, err
-	}
-	l := &lease{opts: o, kube: k, secret: tunnel.Token()}
+	var err error
+	l := &lease{opts: o, secret: tunnel.Token()}
 	spec := api.TunnelSpec{TTLSeconds: int32(o.ttl / time.Second), ClientHash: tunnel.Hash(l.secret), Path: o.path, Public: o.public}
 	if !o.public {
 		access := tunnel.Token()
@@ -135,19 +170,65 @@ func open(ctx context.Context, o options, tokenWritten func(string)) (*lease, er
 		tokenWritten(l.tokenFile)
 		spec.AccessHash = tunnel.Hash(access)
 	}
-	t := api.Tunnel{ObjectMeta: metav1.ObjectMeta{GenerateName: o.name + "-"}, Spec: spec}
-	if err := k.Post().Namespace(o.namespace).Resource("tunnels").Body(&t).Do(ctx).Into(&l.created); err != nil {
-		l.close()
-		return nil, err
+	if o.joinToken != "" {
+		err = l.joinRelay(ctx, spec)
+	} else if l.kube, err = kubeClient(o.context); err == nil {
+		t := api.Tunnel{ObjectMeta: metav1.ObjectMeta{GenerateName: o.name + "-"}, Spec: spec}
+		if err = l.kube.Post().Namespace(o.namespace).Resource("tunnels").Body(&t).Do(ctx).Into(&l.created); err == nil {
+			l.expiry = l.created.CreationTimestamp.Add(o.ttl)
+			l.url, err = waitURL(ctx, l.kube, &l.created)
+		}
 	}
-	if l.url, err = waitURL(ctx, k, &l.created); err != nil {
+	if err != nil {
 		l.close()
 		return nil, err
 	}
 	return l, nil
 }
 
-func (l *lease) expires() time.Time { return l.created.CreationTimestamp.Add(l.opts.ttl) }
+// relayRequest addresses the relay by hostname, or through a local port-forward when one is set.
+func (l *lease) relayRequest(ctx context.Context, method, host, path string, body io.Reader) (*http.Response, error) {
+	address := "https://" + host + path
+	if l.opts.relayPort != 0 {
+		address = fmt.Sprintf("http://127.0.0.1:%d%s", l.opts.relayPort, path)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Host = host
+	if method == "POST" {
+		req.Header.Set("Authorization", "Bearer "+l.opts.joinToken)
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req.Header.Set(tunnel.AccessHeader, l.secret)
+	}
+	hc := http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return hc.Do(req)
+}
+
+// joinRelay asks the relay to create the Tunnel on behalf of a join token holder.
+func (l *lease) joinRelay(ctx context.Context, spec api.TunnelSpec) error {
+	o := l.opts
+	data, _ := json.Marshal(tunnel.LeaseRequest{Name: o.name, Path: spec.Path, TTLSeconds: spec.TTLSeconds, Public: spec.Public, ClientHash: spec.ClientHash, AccessHash: spec.AccessHash})
+	res, err := l.relayRequest(ctx, "POST", tunnel.JoinLabel+"."+o.relay, tunnel.JoinPath, bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("join relay: %w", err)
+	}
+	defer res.Body.Close()
+	var reply tunnel.LeaseReply
+	err = json.NewDecoder(io.LimitReader(res.Body, 4<<10)).Decode(&reply)
+	if res.StatusCode != http.StatusCreated {
+		return fmt.Errorf("relay refused the lease: %s %s", res.Status, reply.Reason)
+	}
+	u, perr := url.Parse(reply.URL)
+	host := reply.Name + "-" + tunnel.Hash(reply.UID)[:16] + "." + o.relay
+	if err != nil || perr != nil || reply.UID == "" || !strings.HasPrefix(reply.Name, o.name+"-") || u.Scheme != "https" || u.User != nil || u.Host != host || u.EscapedPath() != spec.Path || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("invalid lease returned by relay")
+	}
+	l.created.Name, l.created.UID, l.url, l.expiry = reply.Name, types.UID(reply.UID), u, reply.ExpiresAt
+	return nil
+}
 
 func (l *lease) close() {
 	if l.tokenFile != "" {
@@ -158,6 +239,17 @@ func (l *lease) close() {
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if l.kube == nil {
+		// The attachment credential proves this process created the lease.
+		res, err := l.relayRequest(cleanup, "DELETE", l.url.Host, tunnel.ConnectPath, nil)
+		if err == nil {
+			res.Body.Close()
+		}
+		if err != nil || res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotFound {
+			fmt.Fprintln(os.Stderr, "Could not confirm deletion. The lease", l.created.Name, "expires on its own")
+		}
+		return
+	}
 	pre := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &l.created.UID}}
 	if err := l.kube.Delete().Namespace(l.created.Namespace).Resource("tunnels").Name(l.created.Name).Body(&pre).Do(cleanup).Error(); err != nil && !apierrors.IsNotFound(err) {
 		fmt.Fprintln(os.Stderr, "Could not confirm deletion. Check tunnel", l.created.Name)
@@ -169,9 +261,9 @@ func (l *lease) serve(ctx context.Context, ready func()) error {
 	c := client.Client{Target: l.opts.target, Path: l.opts.path, Token: l.secret, Host: l.url.Host, ForwardPort: l.opts.relayPort}
 	ctx, stop := context.WithTimeout(ctx, l.opts.ttl)
 	defer stop()
-	delay := time.Second
+	delay, gone := time.Second, 0
 	for ctx.Err() == nil {
-		err := c.Serve(ctx, func() { ready(); delay = time.Second })
+		err := c.Serve(ctx, func() { ready(); delay, gone = time.Second, 0 })
 		if err == nil || ctx.Err() != nil {
 			break
 		}
@@ -182,6 +274,15 @@ func (l *lease) serve(ctx context.Context, ready func()) error {
 		case <-time.After(delay):
 		}
 		delay = min(15*time.Second, 2*delay)
+		if l.kube == nil {
+			// A restarting relay briefly forgets routes, so one refusal is not proof.
+			if !errors.Is(err, client.ErrGone) {
+				gone = 0
+			} else if gone++; gone >= 3 {
+				return errors.New("lease revoked")
+			}
+			continue
+		}
 		var current api.Tunnel
 		if err := l.kube.Get().Namespace(l.created.Namespace).Resource("tunnels").Name(l.created.Name).Do(ctx).Into(&current); err != nil {
 			if apierrors.IsNotFound(err) {

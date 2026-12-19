@@ -7,6 +7,11 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
+# Let clients without Kubernetes credentials create leases. Name a Secret in the release
+# namespace whose keys are token names and whose values are SHA-256 digests of the tokens.
+join:
+  tokenSecret: ""
+  maxLeases: 8
 ingress:
   enabled: false
   className: ""
