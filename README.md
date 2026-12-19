@@ -3,15 +3,17 @@
 [![CI](https://github.com/eilst/borelace/actions/workflows/ci.yml/badge.svg)](https://github.com/eilst/borelace/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Expose one HTTP endpoint on your laptop through a Kubernetes cluster you control. Give a webhook provider a temporary URL, inspect the request in your own handler, and press Ctrl+C when you're done.
+Give one HTTP endpoint a temporary public URL through a Kubernetes cluster you control. Run the client on a laptop, in a container, in a CI job or beside a coding agent. It forwards to any address it can reach, such as a local port, another container or a private service. Stop the client and the URL is gone.
 
 ```text
 Webhook sender ── HTTPS ──▶ wildcard ingress ──▶ relay
                                                  ▲
                                         outbound WSS
                                                  │
-                         127.0.0.1:31233 ◀── borelace
+            127.0.0.1:31233 or app:8080 ◀── borelace
 ```
+
+The client only makes outbound connections, so it works behind NAT and inside sandboxes. It needs Kubernetes credentials that can create a Tunnel, and a route to the relay.
 
 One CLI binary, one namespaced operator with an embedded relay, and one shared wildcard ingress. The operator expires orphaned routes using Kubernetes timestamps. Each tunnel gets an independent hostname, path and connection credential. There is no hosted control plane or external database.
 
@@ -79,11 +81,42 @@ bin/borelace http --public --path /hooks/review --ttl 10m 8080
 
 Verify the provider signature over the raw body in your handler. Anyone who can reach a public URL can submit requests.
 
+## Forward to another host
+
+Pass `HOST:PORT` instead of a port to reach something other than the client's own loopback interface. Use this from a sidecar, a Compose service or a jump host.
+
+```sh
+bin/borelace http --path /hooks/review --ttl 20m app:8080
+```
+
+The destination receives requests from the internet as if they came from the client's network position. Name only a handler you would expose directly.
+
+## Run in a container
+
+The release image carries the client at `/borelace` beside the operator. Inside the cluster it uses the pod's ServiceAccount. Elsewhere, mount a kubeconfig. See [containers and CI](docs/operations.md#containers-and-ci).
+
+```sh
+docker run --rm --network app-net --user "$(id -u):$(id -g)" \
+  -v "$PWD/kubeconfig:/kubeconfig:ro" -e KUBECONFIG=/kubeconfig -v "$PWD/run:/run/borelace" \
+  --entrypoint /borelace ghcr.io/eilst/borelace:VERSION \
+  http --path /hooks/review --ttl 20m --token-file /run/borelace/token app:8080
+```
+
+## Let a coding agent open tunnels
+
+`borelace mcp` is a Model Context Protocol server over standard input and output. You list the destinations the agent may expose and the longest lifetime. The agent can open, list and close tunnels within those limits and nothing else.
+
+```sh
+claude mcp add borelace -- borelace mcp --max-ttl 30m 3000 app:8080
+```
+
+For other clients, register the command `borelace` with the arguments `mcp --max-ttl 30m 3000`. The agent receives the URL, the expiry and the path of the caller token file. Public tunnels stay refused unless you add `--allow-public` and the operator permits them. Closing the agent session removes every tunnel it opened. See [agent access](SECURITY.md#agent-access) before enabling it.
+
 ## Scope
 
 | Capability | Default |
 | --- | --- |
-| Local destination | IPv4 loopback, one port, one exact path |
+| Destination | One `HOST:PORT` reachable from the client, IPv4 loopback when only a port is given, one exact path |
 | Methods | GET, HEAD, POST |
 | Access | Token required, public mode disabled |
 | Duration | 1 hour, administrator maximum 4 hours, hard maximum 24 hours |
@@ -92,6 +125,7 @@ Verify the provider signature over the raw body in your handler. Anyone who can 
 | Rate | 10 requests per second per tunnel, burst 20 |
 | Transport | HTTP over multiplexed streams on an outbound WebSocket |
 | Recovery | Client reconnects with bounded backoff while the lease is valid |
+| Agent server | 8 open tunnels, 1 hour maximum lifetime unless `--max-ttl` changes it |
 
 Borelace does not forward arbitrary TCP, upgrades, streaming responses, cookies set by the upstream or browser sessions. It never retries webhook requests. Use a separate namespace and DNS suffix for each trust boundary.
 

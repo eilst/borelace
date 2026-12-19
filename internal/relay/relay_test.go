@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eilst/borelace/internal/agent"
+	"github.com/eilst/borelace/internal/client"
 	"github.com/eilst/borelace/internal/relay"
 	"github.com/eilst/borelace/internal/tunnel"
 )
@@ -31,8 +31,8 @@ func TestRoundTrip(t *testing.T) {
 	defer local.Close()
 	server := httptest.NewServer(router)
 	defer server.Close()
-	caller, client := tunnel.Token(), tunnel.Token()
-	lease := relay.Lease{Host: host, Path: "/event", ClientHash: tunnel.Hash(client), AccessHash: tunnel.Hash(caller), Expires: time.Now().Add(time.Minute)}
+	caller, attach := tunnel.Token(), tunnel.Token()
+	lease := relay.Lease{Host: host, Path: "/event", ClientHash: tunnel.Hash(attach), AccessHash: tunnel.Hash(caller), Expires: time.Now().Add(time.Minute)}
 	router.Put("lease", lease)
 	payload := []byte{0, 10, 255, 128}
 	check := func(t *testing.T, path, key string, want int, body []byte) {
@@ -55,13 +55,15 @@ func TestRoundTrip(t *testing.T) {
 			t.Fatalf("status=%d want=%d len=%d err=%v", res.StatusCode, want, len(data), err)
 		}
 	}
-	check(t, "/event", client, 401, nil)
+	check(t, "/event", attach, 401, nil)
 	check(t, "/other", caller, 404, nil)
 	check(t, "/event", caller, 503, nil)
 	check(t, tunnel.ConnectPath, caller, 401, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	a := agent.Agent{Host: host, Path: "/event", Token: client, ForwardPort: server.Listener.Addr().(*net.TCPAddr).Port, Port: local.Listener.Addr().(*net.TCPAddr).Port}
+	// Destinations may be named hosts.
+	_, port, _ := net.SplitHostPort(local.Listener.Addr().String())
+	a := client.Client{Host: host, Path: "/event", Token: attach, ForwardPort: server.Listener.Addr().(*net.TCPAddr).Port, Target: net.JoinHostPort("localhost", port)}
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() { done <- a.Serve(ctx, func() { close(ready) }) }()

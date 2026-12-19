@@ -2,3 +2,4 @@
 !dist
 dist/*
 !dist/operator-linux-*
+!dist/borelace-linux-*

@@ -7,8 +7,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +42,32 @@ func ValidDomain(s string) bool {
 		}
 	}
 	return true
+}
+
+// Target normalizes the destination a client forwards to. A bare port means IPv4 loopback.
+func Target(s string) (string, bool) {
+	host, port := "127.0.0.1", s
+	if strings.Contains(s, ":") {
+		var err error
+		if host, port, err = net.SplitHostPort(s); err != nil {
+			return "", false
+		}
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return "", false
+	}
+	if net.ParseIP(host) == nil {
+		host = strings.ToLower(host)
+		if len(host) > 253 {
+			return "", false
+		}
+		for part := range strings.SplitSeq(host, ".") {
+			if !label.MatchString(part) {
+				return "", false
+			}
+		}
+	}
+	return net.JoinHostPort(host, port), true
 }
 func ValidName(s string) bool { return len(s) <= 40 && label.MatchString(s) }
 func ValidHash(s string) bool { return validHash.MatchString(s) }

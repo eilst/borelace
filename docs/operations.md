@@ -40,12 +40,49 @@ kubectl -n borelace create rolebinding borelace-developers \
 
 The CLI honors kubeconfig, `--context` and `--namespace`. The client Role grants create, get and delete for **all** Tunnel objects in its namespace. It grants no access to Secrets, pods, port-forwarding or status writes. Administrators should set a namespace quota for `count/tunnels.borelace.io`. Port-forward mode needs separate kubectl permissions.
 
+## Containers and CI
+
+The image contains the client at `/borelace`. It has no shell and no `/tmp`, and it runs as user 65532. Pass `--token-file` on a writable mount, or use `--public` where the operator allows it. `borelace mcp` writes its token files to the temporary directory, so mount one at `/tmp` to run it in this image.
+
+Inside the cluster the client uses its pod's ServiceAccount. Bind the client Role to a dedicated account and run the client as a sidecar. It reaches the relay through the public hostname, so ingress must be configured.
+
+```sh
+kubectl -n borelace create serviceaccount tunnel-client
+kubectl -n borelace create rolebinding tunnel-client \
+  --role=borelace-client --serviceaccount=borelace:tunnel-client
+```
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: preview
+  namespace: borelace
+spec:
+  serviceAccountName: tunnel-client
+  containers:
+    - name: app
+      image: registry.example.com/app:dev
+    - name: borelace
+      image: ghcr.io/eilst/borelace:VERSION
+      command: [/borelace, http, --path, /hooks/review, --ttl, 30m, --token-file, /run/borelace/token, "8080"]
+      volumeMounts:
+        - name: token
+          mountPath: /run/borelace
+  volumes:
+    - name: token
+      emptyDir:
+        medium: Memory
+```
+
+Outside the cluster, mount a kubeconfig that carries a ServiceAccount token. Kubeconfig files that call a cloud CLI for credentials cannot work in this image. Issue a short-lived token with `kubectl -n borelace create token tunnel-client --duration 1h`. The [README](../README.md#run-in-a-container) shows the Docker invocation. Read the URL from the container's standard output and the caller token from the mounted file.
+
 ## Compatibility and upgrades
 
 | Component | Support |
 | --- | --- |
 | Kubernetes | Chart floor 1.31. Integration tested with K3s 1.35. CI uses kind. |
-| CLI | Linux, macOS and Windows on amd64 and arm64 |
+| CLI | Linux, macOS and Windows on amd64 and arm64. Also in the operator image for Linux containers |
 | Operator | Linux on amd64 and arm64 |
 | Helm | Standard v2 chart with CRDs in the crds directory |
 
@@ -67,7 +104,7 @@ A rollout interrupts active connections. Requests in flight may fail. Clients re
 | 401 | Use the caller token for this session. The relay strips that header. |
 | 404 | Verify Host, expiry, method and exact unencoded path. |
 | 413 or 429 | Check body size, rate and concurrent requests. |
-| 502 | Verify your handler is listening on IPv4 loopback and returns within the limits. |
+| 502 | Verify your handler is listening on the destination the client was given and returns within the limits. A bare port means IPv4 loopback. |
 | 503 | The route is ready but the CLI has disconnected, or the relay is busy. |
 | Reconnect loop | Check wildcard DNS, certificate trust, Host preservation and WebSocket upgrades. |
 
