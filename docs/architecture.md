@@ -12,9 +12,13 @@ The Kubernetes API stores leases. A single operator process holds live connectio
 
 ## Request flow
 
-The relay matches the Host, method and escaped path, enforces access and capacity limits, and buffers the request. It sends one HTTP exchange per yamux stream over the WebSocket. This allows concurrent calls without replaying a failed POST. The local client validates the method and path again, rewrites Host and the destination to the selected loopback port, and forwards the query and body.
+The relay matches the Host, method and escaped path, enforces access and capacity limits, and buffers the request. It sends one HTTP exchange per yamux stream over the WebSocket. This allows concurrent calls without replaying a failed POST. The local client validates the method and path again, rewrites Host and the destination to the selected `HOST:PORT`, and forwards the query and body.
 
 Both ends strip proxy headers, cookies and the tunnel access header. The relay buffers and limits the response before sending it to the caller. Applications that sign absolute URLs should configure the external URL explicitly in their verification logic.
+
+## Agent server
+
+`borelace mcp` runs the same lease lifecycle for each `open_tunnel` call and keeps the client sessions inside one process. Its command line fixes the allowed destinations, the maximum lifetime and whether public access may be requested. Tool arguments are checked against that list before any Kubernetes call. A tool call returns once the relay has accepted the client connection, so the URL it reports is ready for callers.
 
 ## Extension points
 

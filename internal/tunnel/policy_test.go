@@ -35,6 +35,19 @@ func TestDomain(t *testing.T) {
 	}
 }
 
+func TestTarget(t *testing.T) {
+	for in, want := range map[string]string{"8080": "127.0.0.1:8080", "app:8080": "app:8080", "API.internal:80": "api.internal:80", "10.0.0.5:3000": "10.0.0.5:3000", "[::1]:9000": "[::1]:9000"} {
+		if got, ok := Target(in); !ok || got != want {
+			t.Errorf("%q became %q", in, got)
+		}
+	}
+	for _, bad := range []string{"", "0", "65536", "080", "app", "app:", ":8080", "app:http", "http://app:80", "app:80/path", "user@app:80", "a b:80", "-app:80", "::1:80"} {
+		if got, ok := Target(bad); ok {
+			t.Errorf("accepted %q as %q", bad, got)
+		}
+	}
+}
+
 func TestHeaderBoundary(t *testing.T) {
 	h := httptest.NewRequest("POST", "/event", nil).Header
 	for _, key := range []string{AccessHeader, "Cookie", "X-Forwarded-Host", "X-Real-IP", "Proxy-Authorization", "X-Hop", "Authorization"} {

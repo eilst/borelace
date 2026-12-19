@@ -1,5 +1,5 @@
-// Package agent exposes one HTTP endpoint on the IPv4 loopback interface.
-package agent
+// Package client forwards one HTTP endpoint from a relay session to a chosen destination.
+package client
 
 import (
 	"context"
@@ -17,17 +17,18 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
-type Agent struct {
-	Port  int
-	Path  string
-	Token string
-	Host  string
+type Client struct {
+	// Target is the host:port that receives forwarded requests.
+	Target string
+	Path   string
+	Token  string
+	Host   string
 	// ForwardPort connects through a local Kubernetes port-forward.
 	ForwardPort int
 }
 
-func (a Agent) handler() http.Handler {
-	dst := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", a.Port)}
+func (a Client) handler() http.Handler {
+	dst := &url.URL{Scheme: "http", Host: a.Target}
 	tr := &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: tunnel.MaxHeaders, DisableKeepAlives: true}
 	proxy := httputil.ReverseProxy{
 		Transport: tr,
@@ -54,7 +55,7 @@ func (a Agent) handler() http.Handler {
 	})
 }
 
-func (a Agent) Serve(ctx context.Context, ready func()) error {
+func (a Client) Serve(ctx context.Context, ready func()) error {
 	address := "wss://" + a.Host + tunnel.ConnectPath
 	if a.ForwardPort != 0 {
 		address = fmt.Sprintf("ws://127.0.0.1:%d%s", a.ForwardPort, tunnel.ConnectPath)

@@ -25,6 +25,7 @@ lint-chart:
 image:
 	mkdir -p dist
 	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="-s -w" -o dist/operator-linux-$(ARCH) ./cmd/operator
+	GOOS=linux GOARCH=$(ARCH) CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="-s -w -X main.version=$(VERSION)" -o dist/borelace-linux-$(ARCH) ./cmd/borelace
 	docker build --platform linux/$(ARCH) -t $(IMAGE) .
 
 artifacts:
