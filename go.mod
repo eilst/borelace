@@ -6,7 +6,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/hashicorp/yamux v0.1.2
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261216131220-24b868333c62
-	golang.org/x/time v0.15.0
+	golang.org/x/time v0.16.0
 	k8s.io/apimachinery v0.37.0
 	k8s.io/client-go v0.37.0
 	sigs.k8s.io/controller-runtime v0.25.3
