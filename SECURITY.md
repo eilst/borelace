@@ -8,6 +8,8 @@ Use a dedicated cluster namespace for each group of mutually trusted developers.
 
 The CLI generates independent random 256-bit credentials for caller access and relay attachment. The Tunnel stores SHA-256 digests. The attachment token stays in process memory. The caller token file uses exclusive creation and owner-only permissions on Unix. On Windows, choose a directory with a private ACL. Delete leftover files after a crash. Treat the URL as discoverable.
 
+A join token is a bearer credential for creating leases. Anyone holding it can open tunnels up to the per-token quota, within the operator's lifetime and public access policy. It grants nothing else in the cluster and cannot release another holder's lease. Store it as a CI secret, issue one for each system, and remove its digest to revoke it. The cluster stores digests only. The join endpoint is reachable by anyone who can reach the relay, so keep tokens at the generated 256 bits.
+
 ## Before exposing a handler
 
 - Bind a dedicated handler on IPv4 loopback when the client runs beside it. When you forward to `HOST:PORT`, the client becomes a path from the internet into that network. Name a single-purpose handler, never a metadata service, database or control plane address. Avoid admin listeners and endpoints with method overrides. Treat query strings and headers as untrusted, including vendor-specific identity headers.

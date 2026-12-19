@@ -21,6 +21,7 @@ check: lint-chart
 lint-chart:
 	helm lint charts/borelace --set domain=tunnels.example.com
 	helm template borelace charts/borelace --set domain=tunnels.example.com --set ingress.enabled=true,ingress.className=example,ingress.tlsSecret=wildcard >/dev/null
+	helm template borelace charts/borelace --set domain=tunnels.example.com,join.tokenSecret=borelace-join | grep -q -- --join-tokens=/etc/borelace/join
 
 image:
 	mkdir -p dist

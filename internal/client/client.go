@@ -17,6 +17,9 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
+// ErrGone means the relay has no route for this lease or rejects its credential.
+var ErrGone = errors.New("the relay no longer holds this lease")
+
 type Client struct {
 	// Target is the host:port that receives forwarded requests.
 	Target string
@@ -65,8 +68,11 @@ func (a Client) Serve(ctx context.Context, ready func()) error {
 		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	dial, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, _, err := websocket.Dial(dial, address, &opts)
+	conn, res, err := websocket.Dial(dial, address, &opts)
 	cancel()
+	if err != nil && res != nil && (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusUnauthorized) {
+		return fmt.Errorf("relay handshake: %w", ErrGone)
+	}
 	if err != nil {
 		return fmt.Errorf("relay handshake: %w", err)
 	}

@@ -57,12 +57,13 @@ type mcpServer struct {
 func mcp(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("borelace mcp", flag.ContinueOnError)
 	s := &mcpServer{start: startTunnel, tunnels: map[string]*running{}}
-	fs.StringVar(&s.base.namespace, "namespace", "borelace", "operator namespace")
-	fs.StringVar(&s.base.context, "context", "", "kubeconfig context")
-	fs.IntVar(&s.base.relayPort, "relay-port", 0, "use a trusted local kubectl port-forward instead of public DNS")
+	s.base.connection(fs)
 	fs.DurationVar(&s.maxTTL, "max-ttl", time.Hour, "longest lifetime an agent may request (30s to 24h)")
 	fs.BoolVar(&s.allowPublic, "allow-public", false, "let the agent request tunnels without a caller token")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := s.base.join(); err != nil {
 		return err
 	}
 	for _, arg := range fs.Args() {
@@ -261,6 +262,6 @@ func startTunnel(ctx context.Context, o options) (*running, error) {
 		stop()
 		return nil, errors.New("the relay did not accept a connection. Check DNS, TLS and --relay-port")
 	}
-	return &running{ID: l.created.Name, URL: l.url.String(), Target: o.target, Path: o.path, ExpiresAt: l.expires().UTC(),
+	return &running{ID: l.created.Name, URL: l.url.String(), Target: o.target, Path: o.path, ExpiresAt: l.expiry.UTC(),
 		Public: o.public, TokenFile: l.tokenFile, stop: stop, done: done}, nil
 }

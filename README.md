@@ -13,7 +13,7 @@ Webhook sender ── HTTPS ──▶ wildcard ingress ──▶ relay
             127.0.0.1:31233 or app:8080 ◀── borelace
 ```
 
-The client only makes outbound connections, so it works behind NAT and inside sandboxes. It needs Kubernetes credentials that can create a Tunnel, and a route to the relay.
+The client only makes outbound connections, so it works behind NAT and inside sandboxes. It needs a route to the relay and either Kubernetes credentials that can create a Tunnel or a [join token](#join-without-kubernetes-credentials).
 
 One CLI binary, one namespaced operator with an embedded relay, and one shared wildcard ingress. The operator expires orphaned routes using Kubernetes timestamps. Each tunnel gets an independent hostname, path and connection credential. There is no hosted control plane or external database.
 
@@ -91,9 +91,21 @@ bin/borelace http --path /hooks/review --ttl 20m app:8080
 
 The destination receives requests from the internet as if they came from the client's network position. Name only a handler you would expose directly.
 
+## Join without Kubernetes credentials
+
+A CI job or sandbox can hold one join token in place of a kubeconfig. The administrator stores the token's digest in a Secret and names it in `join.tokenSecret`. See [join tokens](docs/operations.md#join-tokens).
+
+```sh
+export BORELACE_RELAY=tunnels.example.com
+export BORELACE_JOIN_TOKEN=...   # from your CI secret store
+bin/borelace http --path /hooks/review --ttl 10m 8080
+```
+
+The relay creates the lease, caps each token at a fixed number of concurrent leases, and applies the same lifetime and public access policy as for any other client. `borelace mcp` reads the same two settings.
+
 ## Run in a container
 
-The release image carries the client at `/borelace` beside the operator. Inside the cluster it uses the pod's ServiceAccount. Elsewhere, mount a kubeconfig. See [containers and CI](docs/operations.md#containers-and-ci).
+The release image carries the client at `/borelace` beside the operator. Inside the cluster it uses the pod's ServiceAccount. Elsewhere, pass a join token or mount a kubeconfig. See [containers and CI](docs/operations.md#containers-and-ci).
 
 ```sh
 docker run --rm --network app-net --user "$(id -u):$(id -g)" \
@@ -125,6 +137,7 @@ For other clients, register the command `borelace` with the arguments `mcp --max
 | Rate | 10 requests per second per tunnel, burst 20 |
 | Transport | HTTP over multiplexed streams on an outbound WebSocket |
 | Recovery | Client reconnects with bounded backoff while the lease is valid |
+| Join tokens | Disabled by default. 8 concurrent leases per token |
 | Agent server | 8 open tunnels, 1 hour maximum lifetime unless `--max-ttl` changes it |
 
 Borelace does not forward arbitrary TCP, upgrades, streaming responses, cookies set by the upstream or browser sessions. It never retries webhook requests. Use a separate namespace and DNS suffix for each trust boundary.

@@ -15,8 +15,11 @@ cleanup() {
 }
 kubectl create namespace "$ns"
 trap cleanup EXIT
+join_token=$(openssl rand -hex 32)
+kubectl -n "$ns" create secret generic join \
+  --from-literal=ci="$(printf '%s' "$join_token" | shasum -a 256 | cut -d' ' -f1)"
 helm install test charts/borelace --namespace "$ns" --wait --timeout 120s \
-  --set domain=tunnels.example.com,image.repository=borelace,image.tag=dev
+  --set domain=tunnels.example.com,image.repository=borelace,image.tag=dev,join.tokenSecret=join
 go build -o "$tmp/echo" ./examples/echo
 "$tmp/echo" &
 echo_pid=$!
@@ -64,6 +67,31 @@ kill -INT "$client"
 wait "$client"
 client=''
 [[ ! -f $tmp/token ]]
+[[ -z $(kubectl -n "$ns" get tunnels.borelace.io -o name) ]]
+# A join token replaces Kubernetes credentials on the client.
+join() {
+  KUBECONFIG=/dev/null BORELACE_JOIN_TOKEN=$1 bin/borelace http --relay tunnels.example.com --relay-port 18301 \
+    --name joined --ttl 2m --path /event --token-file "$tmp/join-token" 31233
+}
+if join "$(openssl rand -hex 32)" 2>"$tmp/reason"; then exit 1; fi
+grep -q InvalidJoinToken "$tmp/reason"
+[[ ! -f $tmp/join-token ]]
+join "$join_token" >"$tmp/join-url" &
+client=$!
+for _ in {1..50}; do
+  if [[ -s $tmp/join-url ]]; then break; fi
+  sleep 1
+done
+host=$(head -1 "$tmp/join-url" | cut -d/ -f3)
+[[ $host == joined-*.tunnels.example.com ]]
+printf 'X-Borelace-Token: %s\n' "$(cat "$tmp/join-token")" > "$tmp/header"
+[[ $(request -H "@$tmp/header" "$base/event") == 200 ]]
+[[ $(cat "$tmp/reply") == hello ]]
+[[ -n $(kubectl -n "$ns" get tunnels.borelace.io -l borelace.io/join-token=ci -o name) ]]
+kill -INT "$client"
+wait "$client"
+client=''
+[[ ! -f $tmp/join-token ]]
 [[ -z $(kubectl -n "$ns" get tunnels.borelace.io -o name) ]]
 # No client owns this lease, so only the controller can remove it.
 kubectl create -n "$ns" -f - <<'YAML'
